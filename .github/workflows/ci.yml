@@ -1,0 +1,34 @@
+name: Validate Electron Release Workflows
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate electron-apps.json
+        run: jq empty electron-apps.json
+
+      - name: Lint shell scripts with shellcheck
+        run: shellcheck scripts/*.sh
+
+      - name: Lint GitHub Actions workflows with actionlint
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+          ./actionlint
+
+      - name: Run Electron release script and security tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - run: node --test tests/electron-release.test.mjs

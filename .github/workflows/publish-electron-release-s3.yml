@@ -1,0 +1,204 @@
+name: Publish Electron Release to S3
+
+on:
+  workflow_call:
+    inputs:
+      app_slug:
+        description: Unique app slug registered in electron-apps.json (e.g. desktop, studio, decryption, wavegrid)
+        required: true
+        type: string
+      channel:
+        description: Release channel (stable or beta)
+        required: false
+        default: stable
+        type: string
+      tag:
+        description: Published GitHub release tag (defaults to github.event.release.tag_name)
+        required: false
+        default: ''
+        type: string
+      tag_prefix:
+        description: Optional Git tag prefix override (defaults to tag_prefix in electron-apps.json)
+        required: false
+        default: ''
+        type: string
+      release_bucket:
+        description: S3 bucket / CloudFront origin hostname
+        required: false
+        default: releases.constructive.zone
+        type: string
+      cloudfront_distribution_id:
+        description: CloudFront distribution ID to invalidate
+        required: false
+        default: E2SR9R68HFPE5E
+        type: string
+      aws_role_arn:
+        description: AWS IAM OIDC role ARN to assume for S3 and CloudFront
+        required: false
+        default: arn:aws:iam::998089564943:role/constructive-desktop-release-uploader
+        type: string
+      aws_region:
+        description: AWS region for OIDC role assumption
+        required: false
+        default: us-east-1
+        type: string
+      force_update_latest:
+        description: Force updating latest/ pointers even if a newer release exists
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: electron-release-s3-${{ inputs.app_slug }}-${{ inputs.channel }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event_name == 'release' || github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Resolve shared workflows ref
+        id: tools-ref
+        shell: bash
+        run: |
+          if [[ "${GITHUB_WORKFLOW_REF:-}" == constructive-io/.github/*@* ]]; then
+            ref="${GITHUB_WORKFLOW_REF#*@}"
+          else
+            ref="main"
+          fi
+          printf 'ref=%s\n' "$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout shared release tooling
+        uses: actions/checkout@v4
+        with:
+          repository: constructive-io/.github
+          ref: ${{ steps.tools-ref.outputs.ref }}
+          persist-credentials: false
+
+      - name: Stage shared release tooling
+        shell: bash
+        run: |
+          tools_dir="$RUNNER_TEMP/constructive-release-tools"
+          rm -rf "$tools_dir"
+          mkdir -p "$tools_dir"
+          cp electron-apps.json "$tools_dir/"
+          cp -R scripts "$tools_dir/"
+          printf 'CONSTRUCTIVE_RELEASE_TOOLS_DIR=%s\n' "$tools_dir" >> "$GITHUB_ENV"
+
+      - name: Verify calling repo against electron-apps.json
+        id: manifest
+        shell: bash
+        env:
+          APP_SLUG: ${{ inputs.app_slug }}
+          CHANNEL: ${{ inputs.channel }}
+          RELEASE_BUCKET: ${{ inputs.release_bucket }}
+          CLOUDFRONT_ID: ${{ inputs.cloudfront_distribution_id }}
+          TAG_PREFIX_OVERRIDE: ${{ inputs.tag_prefix }}
+        run: |
+          args=(
+            --manifest "$CONSTRUCTIVE_RELEASE_TOOLS_DIR/electron-apps.json"
+            --app-slug "$APP_SLUG"
+            --channel "$CHANNEL"
+            --calling-repo "$GITHUB_REPOSITORY"
+          )
+          if [[ -n "$RELEASE_BUCKET" ]]; then
+            args+=(--release-bucket "$RELEASE_BUCKET")
+          fi
+          if [[ -n "$CLOUDFRONT_ID" ]]; then
+            args+=(--cloudfront-distribution-id "$CLOUDFRONT_ID")
+          fi
+          if [[ -n "$TAG_PREFIX_OVERRIDE" ]]; then
+            args+=(--tag-prefix "$TAG_PREFIX_OVERRIDE")
+          fi
+          bash "$CONSTRUCTIVE_RELEASE_TOOLS_DIR/scripts/verify-electron-app.sh" "${args[@]}"
+
+      - name: Download published release assets
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          TAG_PREFIX: ${{ steps.manifest.outputs.tag_prefix }}
+        run: |
+          if [[ -z "$RELEASE_TAG" ]]; then
+            echo "::error::Release tag is required (from release event or inputs.tag)."
+            exit 1
+          fi
+          if [[ "$RELEASE_TAG" != "${TAG_PREFIX}"* ]]; then
+            echo "::error::Release tag '$RELEASE_TAG' does not start with expected prefix '${TAG_PREFIX}'."
+            exit 1
+          fi
+          version="${RELEASE_TAG#"$TAG_PREFIX"}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Derived version '$version' from tag '$RELEASE_TAG' is not valid semver."
+            exit 1
+          fi
+
+          release_json="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName)"
+          if ! jq -e --arg tag "$RELEASE_TAG" '.tagName == $tag and (.isDraft | not)' <<< "$release_json" > /dev/null; then
+            echo "::error::Tag '$RELEASE_TAG' must have a published (non-draft) GitHub release."
+            exit 1
+          fi
+
+          release_dir="$RUNNER_TEMP/electron-release"
+          rm -rf "$release_dir"
+          mkdir -p "$release_dir"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern '*.dmg' --pattern '*.zip' --dir "$release_dir"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'SHA256SUMS.txt' --dir "$release_dir" 2>/dev/null || true
+
+          printf 'tag=%s\nversion=%s\nprerelease=%s\ndir=%s\n' \
+            "$RELEASE_TAG" \
+            "$version" \
+            "$(jq -r '.isPrerelease' <<< "$release_json")" \
+            "$release_dir" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ inputs.aws_role_arn }}
+          aws-region: ${{ inputs.aws_region }}
+
+      - name: Upload immutable release assets and refresh latest pointers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_SLUG: ${{ inputs.app_slug }}
+          CHANNEL: ${{ inputs.channel }}
+          TAG_PREFIX: ${{ steps.manifest.outputs.tag_prefix }}
+          RELEASE_BUCKET: ${{ steps.manifest.outputs.release_bucket }}
+          RELEASE_DISTRIBUTION: ${{ steps.manifest.outputs.cloudfront_distribution_id }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          RELEASE_PRERELEASE: ${{ steps.release.outputs.prerelease }}
+          RELEASE_DIR: ${{ steps.release.outputs.dir }}
+          FORCE_UPDATE_LATEST: ${{ inputs.force_update_latest }}
+        run: |
+          update_latest=false
+          if [[ "$FORCE_UPDATE_LATEST" == "true" ]]; then
+            update_latest=true
+          else
+            latest="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --slurp | jq -r \
+              --arg prefix "$TAG_PREFIX" --arg channel "$CHANNEL" '
+              flatten
+              | map(select(
+                  (.draft | not)
+                  and (.tag_name | startswith($prefix))
+                  and (if $channel == "beta" then .prerelease else true end)
+                  and any(.assets[]; .name | endswith(".dmg"))
+                  and any(.assets[]; .name | endswith(".zip"))
+                ))
+              | if length == 0 then "" else (max_by([.published_at, .id]).tag_name) end
+            ')"
+            if [[ "$RELEASE_TAG" == "$latest" ]]; then
+              update_latest=true
+            fi
+          fi
+          bash "$CONSTRUCTIVE_RELEASE_TOOLS_DIR/scripts/publish-electron-release-s3.sh" \
+            "$RELEASE_DIR" "$update_latest"

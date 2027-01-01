@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "release_bucket": "releases.constructive.zone",
+  "cloudfront_distribution_id": "E2SR9R68HFPE5E",
+  "channels": [
+    "stable",
+    "beta"
+  ],
+  "apps": {
+    "desktop": {
+      "repository": "constructive-io/constructive-desktop",
+      "bundle_id": "io.constructive.desktop",
+      "app_name": "Constructive Desktop",
+      "tag_prefix": "v"
+    },
+    "studio": {
+      "repository": "constructive-io/constructive-studio",
+      "bundle_id": "io.constructive.studio",
+      "app_name": "Constructive Studio",
+      "tag_prefix": "v"
+    },
+    "decryption": {
+      "repository": "constructive-io/decryption",
+      "bundle_id": "io.constructive.decryption",
+      "app_name": "Decryption by Constructive",
+      "tag_prefix": "app-v"
+    },
+    "wavegrid": {
+      "repository": "constructive-io/wavegrid",
+      "bundle_id": "io.constructive.wavegrid",
+      "app_name": "Wavegrid Desktop",
+      "tag_prefix": "v"
+    }
+  }
+}

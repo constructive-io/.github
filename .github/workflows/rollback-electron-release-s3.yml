@@ -1,0 +1,168 @@
+name: Rollback Electron Release on S3
+
+on:
+  workflow_call:
+    inputs:
+      app_slug:
+        description: Unique app slug registered in electron-apps.json (e.g. desktop, studio, decryption, wavegrid)
+        required: true
+        type: string
+      channel:
+        description: Release channel (stable or beta)
+        required: false
+        default: stable
+        type: string
+      target_version:
+        description: Earlier immutable semver version to repoint latest/ to (without tag prefix, e.g. 0.1.0-beta.35)
+        required: true
+        type: string
+      release_bucket:
+        description: S3 bucket / CloudFront origin hostname
+        required: false
+        default: releases.constructive.zone
+        type: string
+      cloudfront_distribution_id:
+        description: CloudFront distribution ID to invalidate
+        required: false
+        default: E2SR9R68HFPE5E
+        type: string
+      aws_role_arn:
+        description: AWS IAM OIDC role ARN to assume for S3 and CloudFront
+        required: false
+        default: arn:aws:iam::998089564943:role/constructive-desktop-release-uploader
+        type: string
+      aws_region:
+        description: AWS region for OIDC role assumption
+        required: false
+        default: us-east-1
+        type: string
+  workflow_dispatch:
+    inputs:
+      app_slug:
+        description: App slug from electron-apps.json
+        required: true
+        type: choice
+        options:
+          - desktop
+          - studio
+          - decryption
+          - wavegrid
+      channel:
+        description: Release channel
+        required: true
+        default: stable
+        type: choice
+        options:
+          - stable
+          - beta
+      target_version:
+        description: Earlier immutable semver version to repoint latest/ to (without tag prefix, e.g. 0.1.0-beta.35)
+        required: true
+        type: string
+      release_bucket:
+        description: S3 bucket / CloudFront origin hostname
+        required: false
+        default: releases.constructive.zone
+        type: string
+      cloudfront_distribution_id:
+        description: CloudFront distribution ID to invalidate
+        required: false
+        default: E2SR9R68HFPE5E
+        type: string
+      aws_role_arn:
+        description: AWS IAM OIDC role ARN to assume for S3 and CloudFront
+        required: false
+        default: arn:aws:iam::998089564943:role/constructive-desktop-release-uploader
+        type: string
+      aws_region:
+        description: AWS region for OIDC role assumption
+        required: false
+        default: us-east-1
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: electron-release-s3-${{ inputs.app_slug }}-${{ inputs.channel }}
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    if: github.event_name == 'workflow_call' || github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Resolve shared workflows ref
+        id: tools-ref
+        shell: bash
+        run: |
+          if [[ "${GITHUB_WORKFLOW_REF:-}" == constructive-io/.github/*@* ]]; then
+            ref="${GITHUB_WORKFLOW_REF#*@}"
+          else
+            ref="main"
+          fi
+          printf 'ref=%s\n' "$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout shared release tooling
+        uses: actions/checkout@v4
+        with:
+          repository: constructive-io/.github
+          ref: ${{ steps.tools-ref.outputs.ref }}
+          persist-credentials: false
+
+      - name: Stage shared release tooling
+        shell: bash
+        run: |
+          tools_dir="$RUNNER_TEMP/constructive-release-tools"
+          rm -rf "$tools_dir"
+          mkdir -p "$tools_dir"
+          cp electron-apps.json "$tools_dir/"
+          cp -R scripts "$tools_dir/"
+          printf 'CONSTRUCTIVE_RELEASE_TOOLS_DIR=%s\n' "$tools_dir" >> "$GITHUB_ENV"
+
+      - name: Verify app_slug and caller authorization against electron-apps.json
+        id: manifest
+        shell: bash
+        env:
+          APP_SLUG: ${{ inputs.app_slug }}
+          CHANNEL: ${{ inputs.channel }}
+          RELEASE_BUCKET: ${{ inputs.release_bucket }}
+          CLOUDFRONT_ID: ${{ inputs.cloudfront_distribution_id }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          args=(
+            --manifest "$CONSTRUCTIVE_RELEASE_TOOLS_DIR/electron-apps.json"
+            --app-slug "$APP_SLUG"
+            --channel "$CHANNEL"
+            --calling-repo "$GITHUB_REPOSITORY"
+          )
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            args+=(--allow-org-github)
+          fi
+          if [[ -n "$RELEASE_BUCKET" ]]; then
+            args+=(--release-bucket "$RELEASE_BUCKET")
+          fi
+          if [[ -n "$CLOUDFRONT_ID" ]]; then
+            args+=(--cloudfront-distribution-id "$CLOUDFRONT_ID")
+          fi
+          bash "$CONSTRUCTIVE_RELEASE_TOOLS_DIR/scripts/verify-electron-app.sh" "${args[@]}"
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ inputs.aws_role_arn }}
+          aws-region: ${{ inputs.aws_region }}
+
+      - name: Repoint latest/RELEASES.json, latest.json, and latest DMG to target version
+        shell: bash
+        env:
+          APP_SLUG: ${{ inputs.app_slug }}
+          CHANNEL: ${{ inputs.channel }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          TAG_PREFIX: ${{ steps.manifest.outputs.tag_prefix }}
+          RELEASE_BUCKET: ${{ steps.manifest.outputs.release_bucket }}
+          RELEASE_DISTRIBUTION: ${{ steps.manifest.outputs.cloudfront_distribution_id }}
+        run: |
+          bash "$CONSTRUCTIVE_RELEASE_TOOLS_DIR/scripts/rollback-electron-release-s3.sh"
