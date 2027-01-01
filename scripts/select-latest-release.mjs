@@ -55,18 +55,29 @@ export function selectLatestReleaseTag(releases, { tagPrefix, channel }) {
   for (const rel of releases) {
     if (!rel || rel.draft) continue;
     if (typeof rel.tag_name !== 'string' || !rel.tag_name.startsWith(tagPrefix)) continue;
-    const isPre = Boolean(rel.prerelease);
+    const version = rel.tag_name.slice(tagPrefix.length);
+    const parsed = parseSemver(version);
+    if (!parsed) continue;
+    const isPre = Boolean(rel.prerelease) || parsed.pre.length > 0;
     if (channel === 'beta' ? !isPre : isPre) continue;
     const assets = Array.isArray(rel.assets) ? rel.assets : [];
     const hasDmg = assets.some((a) => typeof a?.name === 'string' && a.name.endsWith('.dmg'));
     const hasZip = assets.some((a) => typeof a?.name === 'string' && a.name.endsWith('.zip'));
     if (!hasDmg || !hasZip) continue;
-    const version = rel.tag_name.slice(tagPrefix.length);
-    if (!parseSemver(version)) continue;
-    candidates.push({ tag: rel.tag_name, version });
+    candidates.push({
+      tag: rel.tag_name,
+      version,
+      publishedAt: typeof rel.published_at === 'string' ? rel.published_at : '',
+      id: typeof rel.id === 'number' ? rel.id : 0,
+    });
   }
   if (candidates.length === 0) return '';
-  candidates.sort((a, b) => compareSemver(a.version, b.version));
+  candidates.sort((a, b) => {
+    const cmp = compareSemver(a.version, b.version);
+    if (cmp !== 0) return cmp;
+    if (a.publishedAt !== b.publishedAt) return a.publishedAt < b.publishedAt ? -1 : 1;
+    return a.id - b.id;
+  });
   return candidates[candidates.length - 1].tag;
 }
 

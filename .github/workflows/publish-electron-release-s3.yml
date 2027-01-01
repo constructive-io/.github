@@ -155,7 +155,8 @@ jobs:
             exit 1
           fi
           is_prerelease="$(jq -r '.isPrerelease' <<< "$release_json")"
-          if [[ "${CHANNEL}" == "stable" && ( "$is_prerelease" == "true" || "$version" == *-* ) ]]; then
+          version_no_build="${version%%+*}"
+          if [[ "${CHANNEL}" == "stable" && ( "$is_prerelease" == "true" || "$version_no_build" == *-* ) ]]; then
             echo "::error::Prerelease tag '$RELEASE_TAG' cannot be published to the 'stable' channel; use channel: beta."
             exit 1
           fi

@@ -194,7 +194,7 @@ test('publish-electron-release-s3.sh publishes immutable versioned assets and in
       'bash',
       [
         '-c',
-        'aws() { if [[ "$1" == "s3" && "$2" == "cp" && "$3" == s3://*/release-metadata.json ]]; then return 1; fi; printf "%s\\n" "$*"; }; export -f aws; exec bash "$@"',
+        'aws() { if [[ "$1" == "s3" && "$2" == "cp" && "$3" == s3://*/release-metadata.json ]]; then return 1; fi; if [[ "$1" == "s3api" && "$2" == "head-object" ]]; then return 1; fi; printf "%s\\n" "$*"; }; export -f aws; exec bash "$@"',
         'publish-electron-release-s3',
         publishScript,
         dir,
@@ -270,7 +270,7 @@ test('publish-electron-release-s3.sh backfills without touching latest/ and reje
       'bash',
       [
         '-c',
-        'aws() { if [[ "$1" == "s3" && "$2" == "cp" && "$3" == s3://*/release-metadata.json ]]; then return 1; fi; printf "%s\\n" "$*"; }; export -f aws; exec bash "$@"',
+        'aws() { if [[ "$1" == "s3" && "$2" == "cp" && "$3" == s3://*/release-metadata.json ]]; then return 1; fi; if [[ "$1" == "s3api" && "$2" == "head-object" ]]; then return 1; fi; printf "%s\\n" "$*"; }; export -f aws; exec bash "$@"',
         'publish-electron-release-s3',
         publishScript,
         dir,
@@ -465,15 +465,19 @@ fi
 test('selectLatestReleaseTag isolates channels and ranks by semver instead of published_at', () => {
   const assets = [{ name: 'App.dmg' }, { name: 'App.zip' }];
   const releases = [
-    { tag_name: 'v1.0.0', draft: false, prerelease: false, published_at: '2026-12-01T00:00:00Z', assets },
+    // Equal-precedence newer build arrives first (GitHub API returns newest-first)
+    { tag_name: 'v1.0.0+ci-build.2', id: 20, draft: false, prerelease: false, published_at: '2026-12-02T00:00:00Z', assets },
+    { tag_name: 'v1.0.0+ci-build.1', id: 10, draft: false, prerelease: false, published_at: '2026-12-01T00:00:00Z', assets },
     // Backfilled older version published more recently than v1.0.0
-    { tag_name: 'v0.9.0', draft: false, prerelease: false, published_at: '2027-01-01T00:00:00Z', assets },
-    // Newer beta prerelease must not block or leak into stable
-    { tag_name: 'v1.1.0-beta.2', draft: false, prerelease: true, published_at: '2027-01-02T00:00:00Z', assets },
-    { tag_name: 'v1.1.0-beta.10', draft: false, prerelease: true, published_at: '2027-01-01T12:00:00Z', assets },
+    { tag_name: 'v0.9.0', id: 30, draft: false, prerelease: false, published_at: '2027-01-01T00:00:00Z', assets },
+    // Unmarked prerelease must still be excluded from stable
+    { tag_name: 'v2.0.0-beta.1', id: 40, draft: false, prerelease: false, published_at: '2027-01-03T00:00:00Z', assets },
+    // Newer beta prereleases
+    { tag_name: 'v1.1.0-beta.2', id: 50, draft: false, prerelease: true, published_at: '2027-01-02T00:00:00Z', assets },
+    { tag_name: 'v1.1.0-beta.10', id: 60, draft: false, prerelease: true, published_at: '2027-01-01T12:00:00Z', assets },
   ];
-  assert.equal(selectLatestReleaseTag(releases, { tagPrefix: 'v', channel: 'stable' }), 'v1.0.0');
-  assert.equal(selectLatestReleaseTag(releases, { tagPrefix: 'v', channel: 'beta' }), 'v1.1.0-beta.10');
+  assert.equal(selectLatestReleaseTag(releases, { tagPrefix: 'v', channel: 'stable' }), 'v1.0.0+ci-build.2');
+  assert.equal(selectLatestReleaseTag(releases, { tagPrefix: 'v', channel: 'beta' }), 'v2.0.0-beta.1');
 });
 
 test('publish-electron-release-s3.sh refuses to overwrite an existing immutable version with different bytes', () => {
