@@ -23,8 +23,14 @@ jobs:
 
       - name: Lint GitHub Actions workflows with actionlint
         run: |
-          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
-          ./actionlint
+          version="1.7.7"
+          tarball="actionlint_${version}_linux_amd64.tar.gz"
+          expected_sha="023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757"
+          curl -fsSL -o "/tmp/${tarball}" \
+            "https://github.com/rhysd/actionlint/releases/download/v${version}/${tarball}"
+          printf '%s  /tmp/%s\n' "$expected_sha" "$tarball" | sha256sum -c -
+          tar -xzf "/tmp/${tarball}" -C /tmp actionlint
+          /tmp/actionlint
 
       - name: Run Electron release script and security tests
         uses: actions/setup-node@v4
