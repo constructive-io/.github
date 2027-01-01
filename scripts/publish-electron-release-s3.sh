@@ -99,6 +99,10 @@ if aws s3 cp "$base/$RELEASE_VERSION/release-metadata.json" "$existing_meta" --o
   fi
 else
   rm -f "$existing_meta"
+  if aws s3api head-object --bucket "$RELEASE_BUCKET" --key "${prefix}/${RELEASE_VERSION}/${dmg_name}" > /dev/null 2>&1 \
+     || aws s3api head-object --bucket "$RELEASE_BUCKET" --key "${prefix}/${RELEASE_VERSION}/${zip_name}" > /dev/null 2>&1; then
+    fail "Immutable release assets already exist under ${prefix}/${RELEASE_VERSION}/ without release-metadata.json; bump the version instead of overwriting."
+  fi
   aws s3 cp "$dmg" "$base/$RELEASE_VERSION/$dmg_name" \
     --cache-control "$immutable" --content-type "$dmg_type" --only-show-errors
   aws s3 cp "$zip" "$base/$RELEASE_VERSION/$zip_name" \
