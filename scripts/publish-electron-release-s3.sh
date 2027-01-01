@@ -86,14 +86,28 @@ jq -n \
     zip: { filename: $zip_name, sha256: $zip_sha, size: $zip_size }
   }' > "$release_dir/release-metadata.json"
 
-aws s3 cp "$dmg" "$base/$RELEASE_VERSION/$dmg_name" \
-  --cache-control "$immutable" --content-type "$dmg_type" --only-show-errors
-aws s3 cp "$zip" "$base/$RELEASE_VERSION/$zip_name" \
-  --cache-control "$immutable" --content-type application/zip --only-show-errors
-aws s3 cp "$checksums_file" "$base/$RELEASE_VERSION/SHA256SUMS.txt" \
-  --cache-control "$immutable" --content-type 'text/plain; charset=utf-8' --only-show-errors
-aws s3 cp "$release_dir/release-metadata.json" "$base/$RELEASE_VERSION/release-metadata.json" \
-  --cache-control "$immutable" --content-type application/json --only-show-errors
+existing_meta="$release_dir/.existing-release-metadata.json"
+if aws s3 cp "$base/$RELEASE_VERSION/release-metadata.json" "$existing_meta" --only-show-errors 2>/dev/null; then
+  existing_dmg_sha="$(jq -r '.dmg.sha256 // ""' "$existing_meta")"
+  existing_zip_sha="$(jq -r '.zip.sha256 // ""' "$existing_meta")"
+  existing_dmg_name="$(jq -r '.dmg.filename // ""' "$existing_meta")"
+  existing_zip_name="$(jq -r '.zip.filename // ""' "$existing_meta")"
+  rm -f "$existing_meta"
+  if [[ "$existing_dmg_sha" != "$dmg_sha" || "$existing_zip_sha" != "$zip_sha" \
+     || "$existing_dmg_name" != "$dmg_name" || "$existing_zip_name" != "$zip_name" ]]; then
+    fail "Immutable release $RELEASE_VERSION already exists in S3 with different assets or checksums; bump the version instead of overwriting."
+  fi
+else
+  rm -f "$existing_meta"
+  aws s3 cp "$dmg" "$base/$RELEASE_VERSION/$dmg_name" \
+    --cache-control "$immutable" --content-type "$dmg_type" --only-show-errors
+  aws s3 cp "$zip" "$base/$RELEASE_VERSION/$zip_name" \
+    --cache-control "$immutable" --content-type application/zip --only-show-errors
+  aws s3 cp "$checksums_file" "$base/$RELEASE_VERSION/SHA256SUMS.txt" \
+    --cache-control "$immutable" --content-type 'text/plain; charset=utf-8' --only-show-errors
+  aws s3 cp "$release_dir/release-metadata.json" "$base/$RELEASE_VERSION/release-metadata.json" \
+    --cache-control "$immutable" --content-type application/json --only-show-errors
+fi
 
 if [[ "$update_latest" != true ]]; then
   exit 0

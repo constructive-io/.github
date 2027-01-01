@@ -194,7 +194,7 @@ test('publish-electron-release-s3.sh publishes immutable versioned assets and in
       'bash',
       [
         '-c',
-        'aws() { printf "%s\\n" "$*"; }; export -f aws; exec bash "$@"',
+        'aws() { if [[ "$1" == "s3" && "$2" == "cp" && "$3" == s3://*/release-metadata.json ]]; then return 1; fi; printf "%s\\n" "$*"; }; export -f aws; exec bash "$@"',
         'publish-electron-release-s3',
         publishScript,
         dir,
@@ -270,7 +270,7 @@ test('publish-electron-release-s3.sh backfills without touching latest/ and reje
       'bash',
       [
         '-c',
-        'aws() { printf "%s\\n" "$*"; }; export -f aws; exec bash "$@"',
+        'aws() { if [[ "$1" == "s3" && "$2" == "cp" && "$3" == s3://*/release-metadata.json ]]; then return 1; fi; printf "%s\\n" "$*"; }; export -f aws; exec bash "$@"',
         'publish-electron-release-s3',
         publishScript,
         dir,
@@ -474,4 +474,51 @@ test('selectLatestReleaseTag isolates channels and ranks by semver instead of pu
   ];
   assert.equal(selectLatestReleaseTag(releases, { tagPrefix: 'v', channel: 'stable' }), 'v1.0.0');
   assert.equal(selectLatestReleaseTag(releases, { tagPrefix: 'v', channel: 'beta' }), 'v1.1.0-beta.10');
+});
+
+test('publish-electron-release-s3.sh refuses to overwrite an existing immutable version with different bytes', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'electron-s3-immutable-'));
+  try {
+    writeFileSync(path.join(dir, 'App-1.0.0.dmg'), 'new-dmg-bytes');
+    writeFileSync(path.join(dir, 'App-1.0.0.zip'), 'new-zip-bytes');
+    const existing = path.join(dir, 'existing.json');
+    writeFileSync(
+      existing,
+      JSON.stringify({
+        dmg: { filename: 'App-1.0.0.dmg', sha256: '0'.repeat(64) },
+        zip: { filename: 'App-1.0.0.zip', sha256: '1'.repeat(64) },
+      }),
+    );
+
+    const res = spawnSync(
+      'bash',
+      [
+        '-c',
+        'aws() { if [[ "$1" == "s3" && "$2" == "cp" && "$3" == s3://*/release-metadata.json ]]; then cp "$EXISTING_META" "$4"; return 0; fi; printf "%s\\n" "$*"; }; export -f aws; exec bash "$@"',
+        'publish-electron-release-s3',
+        publishScript,
+        dir,
+        'true',
+      ],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXISTING_META: existing,
+          APP_SLUG: 'studio',
+          CHANNEL: 'stable',
+          RELEASE_VERSION: '1.0.0',
+          RELEASE_TAG: 'v1.0.0',
+          RELEASE_PRERELEASE: 'false',
+          RELEASE_BUCKET: 'releases.constructive.zone',
+          RELEASE_DISTRIBUTION: 'E2SR9R68HFPE5E',
+        },
+      },
+    );
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /Immutable release 1\.0\.0 already exists/);
+    assert.equal(res.stdout, '');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
