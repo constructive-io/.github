@@ -1,0 +1,40 @@
+name: Validate Electron Release Workflows
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate electron-apps.json
+        run: jq empty electron-apps.json
+
+      - name: Lint shell scripts with shellcheck
+        run: shellcheck scripts/*.sh
+
+      - name: Lint GitHub Actions workflows with actionlint
+        run: |
+          version="1.7.7"
+          tarball="actionlint_${version}_linux_amd64.tar.gz"
+          expected_sha="023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757"
+          curl -fsSL -o "/tmp/${tarball}" \
+            "https://github.com/rhysd/actionlint/releases/download/v${version}/${tarball}"
+          printf '%s  /tmp/%s\n' "$expected_sha" "$tarball" | sha256sum -c -
+          tar -xzf "/tmp/${tarball}" -C /tmp actionlint
+          /tmp/actionlint
+
+      - name: Run Electron release script and security tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - run: node --test tests/electron-release.test.mjs
