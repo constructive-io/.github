@@ -131,6 +131,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ inputs.channel }}
           RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
           TAG_PREFIX: ${{ steps.manifest.outputs.tag_prefix }}
         run: |
@@ -153,6 +154,11 @@ jobs:
             echo "::error::Tag '$RELEASE_TAG' must have a published (non-draft) GitHub release."
             exit 1
           fi
+          is_prerelease="$(jq -r '.isPrerelease' <<< "$release_json")"
+          if [[ "${CHANNEL}" == "stable" && ( "$is_prerelease" == "true" || "$version" == *-* ) ]]; then
+            echo "::error::Prerelease tag '$RELEASE_TAG' cannot be published to the 'stable' channel; use channel: beta."
+            exit 1
+          fi
 
           release_dir="$RUNNER_TEMP/electron-release"
           rm -rf "$release_dir"
@@ -165,7 +171,7 @@ jobs:
           printf 'tag=%s\nversion=%s\nprerelease=%s\ndir=%s\n' \
             "$RELEASE_TAG" \
             "$version" \
-            "$(jq -r '.isPrerelease' <<< "$release_json")" \
+            "$is_prerelease" \
             "$release_dir" >> "$GITHUB_OUTPUT"
 
       - name: Configure AWS credentials via OIDC
@@ -193,18 +199,9 @@ jobs:
           if [[ "$FORCE_UPDATE_LATEST" == "true" ]]; then
             update_latest=true
           else
-            latest="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --slurp | jq -r \
-              --arg prefix "$TAG_PREFIX" --arg channel "$CHANNEL" '
-              flatten
-              | map(select(
-                  (.draft | not)
-                  and (.tag_name | startswith($prefix))
-                  and (if $channel == "beta" then .prerelease else true end)
-                  and any(.assets[]; .name | endswith(".dmg"))
-                  and any(.assets[]; .name | endswith(".zip"))
-                ))
-              | if length == 0 then "" else (max_by([.published_at, .id]).tag_name) end
-            ')"
+            latest="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --slurp | \
+              node "$CONSTRUCTIVE_RELEASE_TOOLS_DIR/scripts/select-latest-release.mjs" \
+                --tag-prefix "$TAG_PREFIX" --channel "$CHANNEL")"
             if [[ "$RELEASE_TAG" == "$latest" ]]; then
               update_latest=true
             fi

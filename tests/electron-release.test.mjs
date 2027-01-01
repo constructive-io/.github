@@ -13,6 +13,9 @@ const verifyScript = path.join(repoRoot, 'scripts/verify-electron-app.sh');
 const signingScript = path.join(repoRoot, 'scripts/macos-release-signing.sh');
 const publishScript = path.join(repoRoot, 'scripts/publish-electron-release-s3.sh');
 const rollbackScript = path.join(repoRoot, 'scripts/rollback-electron-release-s3.sh');
+const { selectLatestReleaseTag } = await import(
+  new URL('../scripts/select-latest-release.mjs', import.meta.url)
+);
 
 test('electron-apps.json registers all four apps with unique repos and io.constructive.* bundle IDs', () => {
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -457,4 +460,18 @@ fi
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('selectLatestReleaseTag isolates channels and ranks by semver instead of published_at', () => {
+  const assets = [{ name: 'App.dmg' }, { name: 'App.zip' }];
+  const releases = [
+    { tag_name: 'v1.0.0', draft: false, prerelease: false, published_at: '2026-12-01T00:00:00Z', assets },
+    // Backfilled older version published more recently than v1.0.0
+    { tag_name: 'v0.9.0', draft: false, prerelease: false, published_at: '2027-01-01T00:00:00Z', assets },
+    // Newer beta prerelease must not block or leak into stable
+    { tag_name: 'v1.1.0-beta.2', draft: false, prerelease: true, published_at: '2027-01-02T00:00:00Z', assets },
+    { tag_name: 'v1.1.0-beta.10', draft: false, prerelease: true, published_at: '2027-01-01T12:00:00Z', assets },
+  ];
+  assert.equal(selectLatestReleaseTag(releases, { tagPrefix: 'v', channel: 'stable' }), 'v1.0.0');
+  assert.equal(selectLatestReleaseTag(releases, { tagPrefix: 'v', channel: 'beta' }), 'v1.1.0-beta.10');
 });
