@@ -14,7 +14,7 @@ fail() {
 
 [[ "$APP_SLUG" =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "Invalid APP_SLUG '$APP_SLUG'"
 [[ "$CHANNEL" =~ ^(stable|beta)$ ]] || fail "Invalid CHANNEL '$CHANNEL'"
-[[ "$TARGET_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] || fail "Invalid TARGET_VERSION '$TARGET_VERSION' (pass semver without tag prefix, e.g. 0.1.0-beta.35)"
+[[ "$TARGET_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]] || fail "Invalid TARGET_VERSION '$TARGET_VERSION' (pass semver without tag prefix, e.g. 0.1.0-beta.35)"
 [[ "$RELEASE_BUCKET" =~ ^[A-Za-z0-9.-]+$ ]] || fail "Invalid RELEASE_BUCKET '$RELEASE_BUCKET'"
 [[ "$RELEASE_DISTRIBUTION" =~ ^[A-Z0-9]+$ ]] || fail "Invalid RELEASE_DISTRIBUTION '$RELEASE_DISTRIBUTION'"
 
