@@ -71,6 +71,11 @@ on:
         required: false
         default: ''
         type: string
+      tooling_ref:
+        description: Git ref/SHA of constructive-io/.github to load electron-apps.json and scripts from (set to match workflow ref when pinning)
+        required: false
+        default: ''
+        type: string
     secrets:
       MACOS_CERTIFICATE_P12_BASE64:
         required: false
@@ -98,8 +103,12 @@ jobs:
       - name: Resolve shared workflows ref
         id: tools-ref
         shell: bash
+        env:
+          TOOLING_REF: ${{ inputs.tooling_ref }}
         run: |
-          if [[ "${GITHUB_WORKFLOW_REF:-}" == constructive-io/.github/*@* ]]; then
+          if [[ -n "$TOOLING_REF" ]]; then
+            ref="$TOOLING_REF"
+          elif [[ "${GITHUB_WORKFLOW_REF:-}" == constructive-io/.github/*@* ]]; then
             ref="${GITHUB_WORKFLOW_REF#*@}"
           else
             ref="main"
