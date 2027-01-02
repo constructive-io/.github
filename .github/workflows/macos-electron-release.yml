@@ -327,6 +327,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           STAGED_DMG: ${{ steps.staged.outputs.dmg }}
           STAGED_ZIP: ${{ steps.staged.outputs.zip }}
+          STAGED_DMG_NAME: ${{ steps.staged.outputs.dmg_name }}
+          STAGED_ZIP_NAME: ${{ steps.staged.outputs.zip_name }}
           STAGED_CHECKSUMS: ${{ steps.staged.outputs.checksums }}
           VERSION: ${{ steps.version.outputs.version }}
           PRERELEASE: ${{ steps.version.outputs.prerelease }}
@@ -335,11 +337,19 @@ jobs:
         run: |
           title="${APP_NAME} v${VERSION}"
 
-          if existing="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft 2>/dev/null)"; then
+          if existing="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft,assets 2>/dev/null)"; then
             if [[ "$(jq -r '.isDraft' <<< "$existing")" != "true" ]]; then
               echo "::error::Release $GITHUB_REF_NAME is already published; refusing to overwrite."
               exit 1
             fi
+            while IFS= read -r stale_asset; do
+              [[ -n "$stale_asset" ]] || continue
+              gh release delete-asset "$GITHUB_REF_NAME" "$stale_asset" \
+                --repo "$GITHUB_REPOSITORY" --yes
+            done < <(jq -r --arg dmg "$STAGED_DMG_NAME" --arg zip "$STAGED_ZIP_NAME" '
+              .assets[]?.name
+              | select((endswith(".dmg") and . != $dmg) or (endswith(".zip") and . != $zip))
+            ' <<< "$existing")
             gh release upload "$GITHUB_REF_NAME" "$STAGED_DMG" "$STAGED_ZIP" "$STAGED_CHECKSUMS" \
               --repo "$GITHUB_REPOSITORY" --clobber
             edit_args=(
