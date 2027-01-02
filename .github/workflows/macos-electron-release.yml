@@ -8,8 +8,9 @@ on:
         required: true
         type: string
       app_name:
-        description: macOS .app bundle name without .app (e.g. Constructive Desktop)
-        required: true
+        description: Optional macOS .app bundle name override check (defaults to app_name in electron-apps.json; must match if provided)
+        required: false
+        default: ''
         type: string
       app_dir:
         description: Path to the Electron app directory containing package.json, relative to repo root
@@ -48,11 +49,6 @@ on:
         type: string
       pnpm_version:
         description: Optional pnpm version override (defaults to packageManager in package.json)
-        required: false
-        default: ''
-        type: string
-      release_title_prefix:
-        description: Optional draft release title prefix (defaults to app_name)
         required: false
         default: ''
         type: string
@@ -137,6 +133,7 @@ jobs:
         shell: bash
         env:
           APP_SLUG: ${{ inputs.app_slug }}
+          APP_NAME_OVERRIDE: ${{ inputs.app_name }}
           CHANNEL: ${{ inputs.channel }}
           RELEASE_BUCKET: ${{ inputs.release_bucket }}
           TAG_PREFIX_OVERRIDE: ${{ inputs.tag_prefix }}
@@ -147,6 +144,9 @@ jobs:
             --channel "$CHANNEL"
             --calling-repo "$GITHUB_REPOSITORY"
           )
+          if [[ -n "$APP_NAME_OVERRIDE" ]]; then
+            args+=(--app-name "$APP_NAME_OVERRIDE")
+          fi
           if [[ -n "$RELEASE_BUCKET" ]]; then
             args+=(--release-bucket "$RELEASE_BUCKET")
           fi
@@ -188,12 +188,13 @@ jobs:
         shell: bash
         run: pnpm install --frozen-lockfile
 
-      - name: Match tag to package version
+      - name: Match tag to package version and channel
         id: version
         if: github.ref_type == 'tag'
         shell: bash
         env:
           APP_DIR: ${{ inputs.app_dir }}
+          CHANNEL: ${{ inputs.channel }}
           TAG_PREFIX: ${{ steps.manifest.outputs.tag_prefix }}
         run: |
           pkg_dir="${APP_DIR#./}"
@@ -209,9 +210,18 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match ${pkg_json} version $expected"
             exit 1
           fi
+          version_no_build="${version%%+*}"
           prerelease=false
-          if [[ "$version" == *-* ]]; then
+          if [[ "$version_no_build" == *-* ]]; then
             prerelease=true
+          fi
+          if [[ "$CHANNEL" == "stable" && "$prerelease" == "true" ]]; then
+            echo "::error::Prerelease tag $GITHUB_REF_NAME cannot be built on channel 'stable'; use channel: beta."
+            exit 1
+          fi
+          if [[ "$CHANNEL" == "beta" && "$prerelease" != "true" ]]; then
+            echo "::error::Non-prerelease tag $GITHUB_REF_NAME cannot be built on channel 'beta'; use channel: stable."
+            exit 1
           fi
           printf 'version=%s\nprerelease=%s\n' "$version" "$prerelease" >> "$GITHUB_OUTPUT"
 
@@ -256,7 +266,7 @@ jobs:
         env:
           APP_DIR: ${{ inputs.app_dir }}
           OUT_DIR: ${{ inputs.out_dir }}
-          APP_NAME: ${{ inputs.app_name }}
+          APP_NAME: ${{ steps.manifest.outputs.app_name }}
         run: |
           shopt -s nullglob
           normalized_app_dir="${APP_DIR#./}"
@@ -289,41 +299,65 @@ jobs:
           bash "$CONSTRUCTIVE_RELEASE_TOOLS_DIR/scripts/macos-release-signing.sh" \
             verify "$RELEASE_DMG" "$RELEASE_ZIP" "$PACKAGED_APP" "$EXPECTED_BUNDLE_ID"
 
-      - name: Create draft GitHub Release with DMG, ZIP, and SHA256SUMS.txt
+      - name: Stage canonical release artifacts and SHA256SUMS.txt
+        id: staged
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          RELEASE_DMG: ${{ steps.artifacts.outputs.dmg }}
+          RELEASE_ZIP: ${{ steps.artifacts.outputs.zip }}
+          ARTIFACT_NAME: ${{ steps.manifest.outputs.artifact_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PLATFORM: ${{ steps.manifest.outputs.platform }}
+          ARCH: ${{ steps.manifest.outputs.arch }}
+        run: |
+          bash "$CONSTRUCTIVE_RELEASE_TOOLS_DIR/scripts/stage-electron-artifacts.sh" \
+            --dmg "$RELEASE_DMG" \
+            --zip "$RELEASE_ZIP" \
+            --artifact-name "$ARTIFACT_NAME" \
+            --version "$VERSION" \
+            --platform "$PLATFORM" \
+            --arch "$ARCH" \
+            --out-dir "$RUNNER_TEMP/release-artifacts"
+
+      - name: Create draft GitHub Release with canonical DMG, ZIP, and SHA256SUMS.txt
         if: github.ref_type == 'tag'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_DMG: ${{ steps.artifacts.outputs.dmg }}
-          RELEASE_ZIP: ${{ steps.artifacts.outputs.zip }}
+          STAGED_DMG: ${{ steps.staged.outputs.dmg }}
+          STAGED_ZIP: ${{ steps.staged.outputs.zip }}
+          STAGED_CHECKSUMS: ${{ steps.staged.outputs.checksums }}
           VERSION: ${{ steps.version.outputs.version }}
           PRERELEASE: ${{ steps.version.outputs.prerelease }}
-          APP_NAME: ${{ inputs.app_name }}
-          TITLE_PREFIX: ${{ inputs.release_title_prefix }}
+          APP_NAME: ${{ steps.manifest.outputs.app_name }}
           PREPEND_FILE: ${{ inputs.release_notes_prepend_file }}
         run: |
-          mkdir -p "$RUNNER_TEMP/release-checksums"
-          dmg_name="${RELEASE_DMG##*/}"
-          zip_name="${RELEASE_ZIP##*/}"
-          dmg_sha="$(shasum -a 256 < "$RELEASE_DMG" | awk '{print $1}')"
-          zip_sha="$(shasum -a 256 < "$RELEASE_ZIP" | awk '{print $1}')"
-          checksums="$RUNNER_TEMP/release-checksums/SHA256SUMS.txt"
-          printf '%s  %s\n%s  %s\n' "$dmg_sha" "$dmg_name" "$zip_sha" "$zip_name" > "$checksums"
-
-          title_prefix="${TITLE_PREFIX:-$APP_NAME}"
-          title="${title_prefix} v${VERSION}"
+          title="${APP_NAME} v${VERSION}"
 
           if existing="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft 2>/dev/null)"; then
             if [[ "$(jq -r '.isDraft' <<< "$existing")" != "true" ]]; then
               echo "::error::Release $GITHUB_REF_NAME is already published; refusing to overwrite."
               exit 1
             fi
-            gh release upload "$GITHUB_REF_NAME" "$RELEASE_DMG" "$RELEASE_ZIP" "$checksums" \
+            gh release upload "$GITHUB_REF_NAME" "$STAGED_DMG" "$STAGED_ZIP" "$STAGED_CHECKSUMS" \
               --repo "$GITHUB_REPOSITORY" --clobber
+            edit_args=(
+              release edit "$GITHUB_REF_NAME"
+              --repo "$GITHUB_REPOSITORY"
+              --title "$title"
+              --draft
+            )
+            if [[ "$PRERELEASE" == "true" ]]; then
+              edit_args+=(--prerelease)
+            else
+              edit_args+=(--prerelease=false)
+            fi
+            gh "${edit_args[@]}"
           else
             create_args=(
               release create "$GITHUB_REF_NAME"
-              "$RELEASE_DMG" "$RELEASE_ZIP" "$checksums"
+              "$STAGED_DMG" "$STAGED_ZIP" "$STAGED_CHECKSUMS"
               --repo "$GITHUB_REPOSITORY"
               --draft
               --generate-notes
@@ -340,7 +374,7 @@ jobs:
             body="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq '.body')"
             prepend_content="$(cat "$PREPEND_FILE")"
             if [[ "$body" != *"$prepend_content"* ]]; then
-              notes_file="$RUNNER_TEMP/release-checksums/release-notes.md"
+              notes_file="$RUNNER_TEMP/release-artifacts/release-notes.md"
               printf '%s\n\n---\n\n%s\n' "$prepend_content" "$body" > "$notes_file"
               gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file "$notes_file" --draft
             fi
