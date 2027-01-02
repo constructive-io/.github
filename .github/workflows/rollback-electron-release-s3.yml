@@ -36,6 +36,11 @@ on:
         required: false
         default: us-east-1
         type: string
+      mirror_legacy_latest:
+        description: Also repoint the app's legacy_latest prefix in electron-apps.json during migration
+        required: false
+        default: false
+        type: boolean
       tooling_ref:
         description: Git ref/SHA of constructive-io/.github to load electron-apps.json and scripts from (set to match workflow ref when pinning)
         required: false
@@ -84,6 +89,11 @@ on:
         required: false
         default: us-east-1
         type: string
+      mirror_legacy_latest:
+        description: Also repoint the app's legacy_latest prefix in electron-apps.json during migration
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -139,6 +149,7 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
           RELEASE_BUCKET: ${{ inputs.release_bucket }}
           CLOUDFRONT_ID: ${{ inputs.cloudfront_distribution_id }}
+          MIRROR_LEGACY_LATEST: ${{ inputs.mirror_legacy_latest }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           args=(
@@ -156,6 +167,9 @@ jobs:
           if [[ -n "$CLOUDFRONT_ID" ]]; then
             args+=(--cloudfront-distribution-id "$CLOUDFRONT_ID")
           fi
+          if [[ "$MIRROR_LEGACY_LATEST" == "true" ]]; then
+            args+=(--mirror-legacy-latest)
+          fi
           bash "$CONSTRUCTIVE_RELEASE_TOOLS_DIR/scripts/verify-electron-app.sh" "${args[@]}"
 
       - name: Configure AWS credentials via OIDC
@@ -168,10 +182,15 @@ jobs:
         shell: bash
         env:
           APP_SLUG: ${{ inputs.app_slug }}
+          APP_NAME: ${{ steps.manifest.outputs.app_name }}
+          PLATFORM: ${{ steps.manifest.outputs.platform }}
+          ARCH: ${{ steps.manifest.outputs.arch }}
           CHANNEL: ${{ inputs.channel }}
           TARGET_VERSION: ${{ inputs.target_version }}
           TAG_PREFIX: ${{ steps.manifest.outputs.tag_prefix }}
           RELEASE_BUCKET: ${{ steps.manifest.outputs.release_bucket }}
           RELEASE_DISTRIBUTION: ${{ steps.manifest.outputs.cloudfront_distribution_id }}
+          LEGACY_LATEST_PREFIX: ${{ steps.manifest.outputs.legacy_latest_prefix }}
+          LEGACY_LATEST_DMG: ${{ steps.manifest.outputs.legacy_latest_dmg }}
         run: |
           bash "$CONSTRUCTIVE_RELEASE_TOOLS_DIR/scripts/rollback-electron-release-s3.sh"

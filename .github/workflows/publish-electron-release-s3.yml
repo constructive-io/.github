@@ -47,6 +47,11 @@ on:
         required: false
         default: false
         type: boolean
+      mirror_legacy_latest:
+        description: Mirror latest/ pointers to the app's legacy_latest prefix in electron-apps.json during migration (e.g. desktop/latest/ for pre-standardization Desktop users)
+        required: false
+        default: false
+        type: boolean
       tooling_ref:
         description: Git ref/SHA of constructive-io/.github to load electron-apps.json and scripts from (set to match workflow ref when pinning)
         required: false
@@ -108,6 +113,7 @@ jobs:
           RELEASE_BUCKET: ${{ inputs.release_bucket }}
           CLOUDFRONT_ID: ${{ inputs.cloudfront_distribution_id }}
           TAG_PREFIX_OVERRIDE: ${{ inputs.tag_prefix }}
+          MIRROR_LEGACY_LATEST: ${{ inputs.mirror_legacy_latest }}
         run: |
           args=(
             --manifest "$CONSTRUCTIVE_RELEASE_TOOLS_DIR/electron-apps.json"
@@ -124,6 +130,9 @@ jobs:
           if [[ -n "$TAG_PREFIX_OVERRIDE" ]]; then
             args+=(--tag-prefix "$TAG_PREFIX_OVERRIDE")
           fi
+          if [[ "$MIRROR_LEGACY_LATEST" == "true" ]]; then
+            args+=(--mirror-legacy-latest)
+          fi
           bash "$CONSTRUCTIVE_RELEASE_TOOLS_DIR/scripts/verify-electron-app.sh" "${args[@]}"
 
       - name: Download published release assets
@@ -132,6 +141,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CHANNEL: ${{ inputs.channel }}
+          APP_NAME: ${{ steps.manifest.outputs.app_name }}
           RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
           TAG_PREFIX: ${{ steps.manifest.outputs.tag_prefix }}
         run: |
@@ -149,15 +159,24 @@ jobs:
             exit 1
           fi
 
-          release_json="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName)"
+          release_json="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName,name)"
           if ! jq -e --arg tag "$RELEASE_TAG" '.tagName == $tag and (.isDraft | not)' <<< "$release_json" > /dev/null; then
             echo "::error::Tag '$RELEASE_TAG' must have a published (non-draft) GitHub release."
             exit 1
           fi
           is_prerelease="$(jq -r '.isPrerelease' <<< "$release_json")"
+          release_name="$(jq -r '.name // ""' <<< "$release_json")"
+          expected_title="${APP_NAME} v${version}"
+          if [[ "$release_name" != "$expected_title" ]]; then
+            echo "::warning::Release title '${release_name}' does not match canonical '${expected_title}'. Normalize with: gh release edit '${RELEASE_TAG}' --repo '${GITHUB_REPOSITORY}' --title '${expected_title}'"
+          fi
           version_no_build="${version%%+*}"
           if [[ "${CHANNEL}" == "stable" && ( "$is_prerelease" == "true" || "$version_no_build" == *-* ) ]]; then
             echo "::error::Prerelease tag '$RELEASE_TAG' cannot be published to the 'stable' channel; use channel: beta."
+            exit 1
+          fi
+          if [[ "${CHANNEL}" == "beta" && "$is_prerelease" != "true" && "$version_no_build" != *-* ]]; then
+            echo "::error::Non-prerelease tag '$RELEASE_TAG' cannot be published to the 'beta' channel; use channel: stable."
             exit 1
           fi
 
@@ -186,10 +205,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           APP_SLUG: ${{ inputs.app_slug }}
+          APP_NAME: ${{ steps.manifest.outputs.app_name }}
+          ARTIFACT_NAME: ${{ steps.manifest.outputs.artifact_name }}
+          PLATFORM: ${{ steps.manifest.outputs.platform }}
+          ARCH: ${{ steps.manifest.outputs.arch }}
           CHANNEL: ${{ inputs.channel }}
           TAG_PREFIX: ${{ steps.manifest.outputs.tag_prefix }}
           RELEASE_BUCKET: ${{ steps.manifest.outputs.release_bucket }}
           RELEASE_DISTRIBUTION: ${{ steps.manifest.outputs.cloudfront_distribution_id }}
+          LEGACY_LATEST_PREFIX: ${{ steps.manifest.outputs.legacy_latest_prefix }}
+          LEGACY_LATEST_DMG: ${{ steps.manifest.outputs.legacy_latest_dmg }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
           RELEASE_PRERELEASE: ${{ steps.release.outputs.prerelease }}
