@@ -159,9 +159,13 @@ if aws s3 cp "$base/$RELEASE_VERSION/release-metadata.json" "$existing_meta" --o
   existing_zip_name="$(jq -r '.zip.filename // ""' "$existing_meta")"
   rm -f "$existing_meta"
   if [[ "$existing_dmg_sha" != "$dmg_sha" || "$existing_zip_sha" != "$zip_sha" \
-     || "$existing_dmg_name" != "$dmg_name" || "$existing_zip_name" != "$zip_name" ]]; then
+     || -z "$existing_dmg_name" || -z "$existing_zip_name" ]]; then
     fail "Immutable release $RELEASE_VERSION already exists in S3 with different assets or checksums; bump the version instead of overwriting."
   fi
+  # Reuse the already-published immutable S3 filenames when bytes are identical
+  # (for example, republishing a legacy-named version after enabling ARTIFACT_NAME).
+  dmg_name="$existing_dmg_name"
+  zip_name="$existing_zip_name"
 else
   rm -f "$existing_meta"
   if aws s3api head-object --bucket "$RELEASE_BUCKET" --key "${prefix}/${RELEASE_VERSION}/${dmg_name}" > /dev/null 2>&1 \
