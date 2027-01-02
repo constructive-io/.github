@@ -89,14 +89,32 @@ zip_sha="$(sha256_file "$zip")"
 zip_size="$(wc -c < "$zip" | tr -d '[:space:]')"
 pub_date="${RELEASE_PUB_DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 
+lookup_recorded_sha() {
+  local file=$1 target=$2 line sha name normalized
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^([[:xdigit:]]{64})[[:space:]]+\*?(.+)$ ]] || continue
+    sha="${BASH_REMATCH[1]}"
+    name="${BASH_REMATCH[2]}"
+    normalized="${name// /.}"
+    if [[ "$name" == "$target" || "$normalized" == "$target" ]]; then
+      printf '%s\n' "$sha"
+      return 0
+    fi
+  done < "$file"
+  return 1
+}
+
 checksums_file="$release_dir/SHA256SUMS.txt"
 if [[ -f "$checksums_file" ]]; then
-  recorded_dmg_sha="$(awk -v f="$orig_dmg_name" '$2 == f { print $1; exit }' "$checksums_file")"
-  recorded_zip_sha="$(awk -v f="$orig_zip_name" '$2 == f { print $1; exit }' "$checksums_file")"
-  if [[ -n "$recorded_dmg_sha" && "$recorded_dmg_sha" != "$dmg_sha" ]]; then
+  recorded_dmg_sha="$(lookup_recorded_sha "$checksums_file" "$orig_dmg_name" || true)"
+  recorded_zip_sha="$(lookup_recorded_sha "$checksums_file" "$orig_zip_name" || true)"
+  [[ -n "$recorded_dmg_sha" ]] || fail "SHA256SUMS.txt is missing an entry for $orig_dmg_name."
+  [[ -n "$recorded_zip_sha" ]] || fail "SHA256SUMS.txt is missing an entry for $orig_zip_name."
+  if [[ "$recorded_dmg_sha" != "$dmg_sha" ]]; then
     fail "SHA256SUMS.txt mismatch for $orig_dmg_name (expected $recorded_dmg_sha, got $dmg_sha)."
   fi
-  if [[ -n "$recorded_zip_sha" && "$recorded_zip_sha" != "$zip_sha" ]]; then
+  if [[ "$recorded_zip_sha" != "$zip_sha" ]]; then
     fail "SHA256SUMS.txt mismatch for $orig_zip_name (expected $recorded_zip_sha, got $zip_sha)."
   fi
 fi
