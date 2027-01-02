@@ -39,9 +39,6 @@ fi
 if [[ "$CHANNEL" == "stable" && "$is_pre_semver" == "true" ]]; then
   fail "Cannot roll back 'stable' channel to prerelease version '$TARGET_VERSION'."
 fi
-if [[ "$CHANNEL" == "beta" && "$is_pre_semver" != "true" ]]; then
-  fail "Cannot roll back 'beta' channel to non-prerelease version '$TARGET_VERSION'."
-fi
 
 workdir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/electron-rollback.XXXXXX")"
 trap 'rm -rf "$workdir"' EXIT
@@ -109,6 +106,13 @@ else
   else
     prerelease=false
   fi
+fi
+
+if [[ "$CHANNEL" == "stable" && ( "$prerelease" == "true" || "$is_pre_semver" == "true" ) ]]; then
+  fail "Cannot roll back 'stable' channel to prerelease version '$TARGET_VERSION'."
+fi
+if [[ "$CHANNEL" == "beta" && "$prerelease" != "true" && "$is_pre_semver" != "true" ]]; then
+  fail "Cannot roll back 'beta' channel to non-prerelease version '$TARGET_VERSION'."
 fi
 
 dmg_asset_key="${platform_arch}-dmg"
