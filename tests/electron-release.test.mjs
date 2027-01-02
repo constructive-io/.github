@@ -459,8 +459,12 @@ test('publish-electron-release-s3.sh mirrors legacy desktop/latest/ bridge when 
       'cloudfront create-invalidation --distribution-id E2SR9R68HFPE5E --paths /desktop/beta/darwin-arm64/latest/* /desktop/latest/*',
     );
 
-    // Reject tampered SHA256SUMS.txt
-    writeFileSync(path.join(dir, 'SHA256SUMS.txt'), `${'0'.repeat(64)}  ${dmg}\n`);
+    // Reject tampered SHA256SUMS.txt (including legacy spaced filenames mapped to dots by GitHub)
+    const zipSha = createHash('sha256').update('desktop-zip').digest('hex');
+    writeFileSync(
+      path.join(dir, 'SHA256SUMS.txt'),
+      `${'0'.repeat(64)}  ${dmg}\n${zipSha}  ${zip}\n`,
+    );
     const badSha = spawnSync('bash', [publishScript, dir, 'true'], {
       encoding: 'utf8',
       env: {
@@ -478,6 +482,39 @@ test('publish-electron-release-s3.sh mirrors legacy desktop/latest/ bridge when 
     });
     assert.notEqual(badSha.status, 0);
     assert.match(badSha.stderr, /SHA256SUMS\.txt mismatch/);
+
+    // Verify spaced legacy SHA256SUMS.txt entries match GitHub's dotted filenames
+    const spacedDir = mkdtempSync(path.join(tmpdir(), 'electron-s3-spaced-'));
+    try {
+      const dottedDmg = 'Constructive.Desktop-0.1.0-beta.36-arm64.dmg';
+      const dottedZip = 'Constructive.Desktop-darwin-arm64-0.1.0-beta.36.zip';
+      writeFileSync(path.join(spacedDir, dottedDmg), 'legacy-dmg');
+      writeFileSync(path.join(spacedDir, dottedZip), 'legacy-zip');
+      const legacyZipSha = createHash('sha256').update('legacy-zip').digest('hex');
+      writeFileSync(
+        path.join(spacedDir, 'SHA256SUMS.txt'),
+        `${'f'.repeat(64)}  Constructive Desktop-0.1.0-beta.36-arm64.dmg\n${legacyZipSha}  Constructive Desktop-darwin-arm64-0.1.0-beta.36.zip\n`,
+      );
+      const spacedBad = spawnSync('bash', [publishScript, spacedDir, 'true'], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          APP_SLUG: 'desktop',
+          APP_NAME: 'Constructive Desktop',
+          ARTIFACT_NAME: 'Constructive-Desktop',
+          CHANNEL: 'beta',
+          RELEASE_VERSION: '0.1.0-beta.36',
+          RELEASE_TAG: 'v0.1.0-beta.36',
+          RELEASE_PRERELEASE: 'true',
+          RELEASE_BUCKET: bucket,
+          RELEASE_DISTRIBUTION: 'E2SR9R68HFPE5E',
+        },
+      });
+      assert.notEqual(spacedBad.status, 0);
+      assert.match(spacedBad.stderr, /SHA256SUMS\.txt mismatch for Constructive\.Desktop-0\.1\.0-beta\.36-arm64\.dmg/);
+    } finally {
+      rmSync(spacedDir, { recursive: true, force: true });
+    }
 
     // Reject non-prerelease version on beta channel
     rmSync(path.join(dir, 'SHA256SUMS.txt'));
@@ -654,6 +691,116 @@ exit 0
     });
     assert.notEqual(badChannel.status, 0);
     assert.match(badChannel.stderr, /Cannot roll back 'stable' channel to prerelease version/);
+
+    // Beta rollback accepts a non-hyphenated version when release-metadata.json records prerelease: true
+    writeFileSync(
+      metaSrc,
+      JSON.stringify({
+        ...meta,
+        app_slug: 'desktop',
+        app_name: 'Constructive Desktop',
+        release_title: 'Constructive Desktop v0.2.0',
+        channel: 'beta',
+        tag: 'v0.2.0',
+        version: '0.2.0',
+        prerelease: true,
+        dmg: { filename: 'Constructive-Desktop-0.2.0-darwin-arm64.dmg', sha256: 'a'.repeat(64) },
+        zip: { filename: 'Constructive-Desktop-0.2.0-darwin-arm64.zip', sha256: 'b'.repeat(64), size: 4242 },
+      }),
+    );
+    const betaPreFlag = spawnSync('bash', [rollbackScript], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        AWS_LOG: log,
+        REMOTE_META: metaSrc,
+        CAPTURED_DIR: capturedDir,
+        APP_SLUG: 'desktop',
+        APP_NAME: 'Constructive Desktop',
+        CHANNEL: 'beta',
+        TARGET_VERSION: '0.2.0',
+        RELEASE_BUCKET: 'releases.constructive.zone',
+        RELEASE_DISTRIBUTION: 'E2SR9R68HFPE5E',
+      },
+    });
+    assert.equal(betaPreFlag.status, 0, betaPreFlag.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('publish-electron-release-s3.sh reuses existing immutable S3 filenames on byte-identical republish', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'electron-s3-repub-'));
+  const bin = path.join(dir, 'bin');
+  const capturedDir = path.join(dir, 'captured');
+  mkdirSync(bin);
+  mkdirSync(capturedDir);
+
+  const legacyDmg = 'Constructive.Desktop-0.1.0-beta.36-arm64.dmg';
+  const legacyZip = 'Constructive.Desktop-darwin-arm64-0.1.0-beta.36.zip';
+  writeFileSync(path.join(dir, legacyDmg), 'identical-dmg');
+  writeFileSync(path.join(dir, legacyZip), 'identical-zip');
+  const dmgSha = createHash('sha256').update('identical-dmg').digest('hex');
+  const zipSha = createHash('sha256').update('identical-zip').digest('hex');
+
+  const metaSrc = path.join(dir, 'existing-meta.json');
+  writeFileSync(
+    metaSrc,
+    JSON.stringify({
+      app_slug: 'desktop',
+      channel: 'beta',
+      version: '0.1.0-beta.36',
+      dmg: { filename: legacyDmg, sha256: dmgSha },
+      zip: { filename: legacyZip, sha256: zipSha, size: 13 },
+    }),
+  );
+
+  writeFileSync(
+    path.join(bin, 'aws'),
+    `#!/usr/bin/env bash
+if [[ "$1" == "s3" && "$2" == "cp" && "$3" == *"/release-metadata.json" ]]; then
+  cp "$EXISTING_META" "$4"
+  exit 0
+fi
+if [[ "$1" == "s3" && "$2" == "cp" && "$4" == *"/latest/RELEASES.json" ]]; then
+  cp "$3" "$CAPTURED_DIR/RELEASES.json"
+  exit 0
+fi
+if [[ "$1" == "s3" && "$2" == "cp" && "$4" == *"/latest/latest.json" ]]; then
+  cp "$3" "$CAPTURED_DIR/latest.json"
+  exit 0
+fi
+exit 0
+`,
+  );
+  chmodSync(path.join(bin, 'aws'), 0o755);
+
+  try {
+    const res = spawnSync('bash', [publishScript, dir, 'true'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        EXISTING_META: metaSrc,
+        CAPTURED_DIR: capturedDir,
+        APP_SLUG: 'desktop',
+        APP_NAME: 'Constructive Desktop',
+        ARTIFACT_NAME: 'Constructive-Desktop',
+        CHANNEL: 'beta',
+        RELEASE_VERSION: '0.1.0-beta.36',
+        RELEASE_TAG: 'v0.1.0-beta.36',
+        RELEASE_PRERELEASE: 'true',
+        RELEASE_BUCKET: 'releases.constructive.zone',
+        RELEASE_DISTRIBUTION: 'E2SR9R68HFPE5E',
+      },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const releasesJson = JSON.parse(readFileSync(path.join(capturedDir, 'RELEASES.json'), 'utf8'));
+    assert.equal(
+      releasesJson.releases[0].updateTo.url,
+      `https://releases.constructive.zone/desktop/beta/darwin-arm64/0.1.0-beta.36/${legacyZip}`,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
